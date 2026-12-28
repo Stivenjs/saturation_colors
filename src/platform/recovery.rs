@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[cfg(windows)]
+const STARTUP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const STARTUP_VALUE: &str = "SaturationColorsRecovery";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "backend", content = "state", rename_all = "snake_case")]
 pub(super) enum DisplayFilterRecovery {
@@ -125,7 +130,11 @@ fn save_to(path: &Path, recovery: &DisplayFilterRecovery) -> Result<(), String> 
 }
 
 pub(super) fn clear() -> Result<(), String> {
-    clear_from(&recovery_path()?)
+    clear_from(&recovery_path()?)?;
+    if let Err(error) = remove_startup_recovery() {
+        tracing::warn!(%error, "no se pudo quitar el inicio de recuperación");
+    }
+    Ok(())
 }
 
 fn clear_from(path: &Path) -> Result<(), String> {
@@ -134,6 +143,55 @@ fn clear_from(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+pub(super) fn ensure_startup_recovery() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("no se pudo obtener el ejecutable: {error}"))?;
+        let command = format!("\"{}\" --restore-pending", executable.display());
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(STARTUP_KEY)
+            .map_err(|error| format!("no se pudo crear el inicio de recuperación: {error}"))?;
+        key.set_value(STARTUP_VALUE, &command)
+            .map_err(|error| format!("no se pudo registrar la recuperación al iniciar: {error}"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn remove_startup_recovery() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
+        };
+
+        let key = match RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(STARTUP_KEY, KEY_SET_VALUE)
+        {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(format!(
+                    "no se pudo abrir el inicio de recuperación: {error}"
+                ));
+            }
+        };
+        match key.delete_value(STARTUP_VALUE) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "no se pudo quitar el inicio de recuperación: {error}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -112,6 +112,15 @@ pub fn create_display_filter() -> Box<dyn DisplayFilter> {
     }
 }
 
+pub fn recover_pending_display_filter() -> Result<(), String> {
+    if recovery::load()?.is_none() {
+        recovery::remove_startup_recovery()?;
+        return Ok(());
+    }
+    let mut filter = create_display_filter();
+    filter.recover().map_err(|error| error.to_string())
+}
+
 #[cfg(not(windows))]
 struct UnsupportedDisplayFilter;
 

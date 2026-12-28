@@ -406,6 +406,7 @@ impl DisplayFilter for AmdDisplayFilter {
                 })
                 .map_err(AppError::DisplayFilterUnavailable)?;
             }
+            recovery::ensure_startup_recovery().map_err(AppError::DisplayFilterUnavailable)?;
             for &(adapter, display, _) in &self.original {
                 if (self.color_set)(
                     adapter,

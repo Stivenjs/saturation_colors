@@ -15,6 +15,14 @@ fn main() -> eframe::Result {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("saturation_colors=info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    if std::env::args_os().any(|argument| argument == "--restore-pending") {
+        if let Err(error) = platform::recover_pending_display_filter() {
+            tracing::error!(%error, "no se pudo restaurar el filtro pendiente al iniciar Windows");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 760.0])

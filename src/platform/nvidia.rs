@@ -178,6 +178,7 @@ impl DisplayFilter for NvidiaDisplayFilter {
                 })
                 .map_err(AppError::DisplayFilterUnavailable)?;
             }
+            recovery::ensure_startup_recovery().map_err(AppError::DisplayFilterUnavailable)?;
             for &(index, _, max_level) in &self.original {
                 let level = (adjustments.saturation * max_level as f32).round() as i32;
                 let status =

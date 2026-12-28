@@ -111,6 +111,7 @@ impl DisplayFilter for GammaDisplayFilter {
                     })
                     .map_err(AppError::DisplayFilterUnavailable)?;
                 }
+                recovery::ensure_startup_recovery().map_err(AppError::DisplayFilterUnavailable)?;
                 let ramp = build_ramp(adjustments);
                 if SetDeviceGammaRamp(dc, ramp.as_ptr().cast()) == 0 {
                     tracing::error!(target = %target.label, "Gamma: SetDeviceGammaRamp falló");
