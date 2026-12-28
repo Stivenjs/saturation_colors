@@ -1,4 +1,7 @@
-use super::{DisplayFilter, DisplayTarget};
+use super::{
+    DisplayFilter, DisplayTarget,
+    recovery::{self, DisplayFilterRecovery},
+};
 use crate::{
     domain::ColorAdjustments,
     error::{AppError, AppResult},
@@ -55,6 +58,7 @@ impl DisplayFilter for GammaDisplayFilter {
             )
         })?;
         unsafe {
+            let needs_original = self.original_ramp.is_none();
             let dc = CreateDCW(
                 std::ptr::null(),
                 target.device_name.as_ptr(),
@@ -68,36 +72,65 @@ impl DisplayFilter for GammaDisplayFilter {
                     target.label
                 )));
             }
-            if self.original_ramp.is_none() {
-                let mut ramp = [0u16; 768];
-                if GetDeviceGammaRamp(dc, ramp.as_mut_ptr().cast()) == 0 {
-                    tracing::warn!(target = %target.label, "Gamma: GetDeviceGammaRamp falló");
-                    DeleteDC(dc);
+            let result = (|| {
+                if needs_original {
+                    let mut ramp = [0u16; 768];
+                    if GetDeviceGammaRamp(dc, ramp.as_mut_ptr().cast()) == 0 {
+                        tracing::warn!(target = %target.label, "Gamma: GetDeviceGammaRamp falló");
+                        return Err(AppError::DisplayFilterUnavailable(format!(
+                            "{} no permite modificar la gamma",
+                            target.label
+                        )));
+                    }
+                    self.original_ramp = Some((self.selected_target, ramp));
+                }
+                if needs_original {
+                    let (target_index, ramp) = self.original_ramp.as_ref().ok_or_else(|| {
+                        AppError::DisplayFilterUnavailable(
+                            "no se pudo guardar la gamma original".to_string(),
+                        )
+                    })?;
+                    let target = &self.targets[*target_index];
+                    let end = target
+                        .device_name
+                        .iter()
+                        .position(|value| *value == 0)
+                        .unwrap_or(target.device_name.len());
+                    let device_name = String::from_utf16_lossy(&target.device_name[..end]);
+                    if recovery::load()
+                        .map_err(AppError::DisplayFilterUnavailable)?
+                        .is_some()
+                    {
+                        return Err(AppError::DisplayFilterUnavailable(
+                            "hay una restauración de filtro anterior pendiente".to_string(),
+                        ));
+                    }
+                    recovery::save(&DisplayFilterRecovery::Gamma {
+                        device_name,
+                        ramp: ramp.to_vec(),
+                    })
+                    .map_err(AppError::DisplayFilterUnavailable)?;
+                }
+                let ramp = build_ramp(adjustments);
+                if SetDeviceGammaRamp(dc, ramp.as_ptr().cast()) == 0 {
+                    tracing::error!(target = %target.label, "Gamma: SetDeviceGammaRamp falló");
                     return Err(AppError::DisplayFilterUnavailable(format!(
-                        "{} no permite modificar la gamma",
+                        "no se pudo aplicar la gamma en {}",
                         target.label
                     )));
                 }
-                self.original_ramp = Some((self.selected_target, ramp));
-            }
-            let ramp = build_ramp(adjustments);
-            if SetDeviceGammaRamp(dc, ramp.as_ptr().cast()) == 0 {
-                tracing::error!(target = %target.label, "Gamma: SetDeviceGammaRamp falló");
-                DeleteDC(dc);
-                return Err(AppError::DisplayFilterUnavailable(format!(
-                    "no se pudo aplicar la gamma en {}",
-                    target.label
-                )));
-            }
+                Ok(())
+            })();
             DeleteDC(dc);
+            result?;
         }
         Ok(())
     }
 
     fn restore(&mut self) -> AppResult<()> {
         unsafe {
-            if let Some((target_index, ramp)) = self.original_ramp.take()
-                && let Some(target) = self.targets.get(target_index)
+            if let Some((target_index, ramp)) = &self.original_ramp
+                && let Some(target) = self.targets.get(*target_index)
             {
                 let dc = CreateDCW(
                     std::ptr::null(),
@@ -115,9 +148,47 @@ impl DisplayFilter for GammaDisplayFilter {
                     )));
                 }
                 DeleteDC(dc);
+                recovery::clear().map_err(AppError::DisplayFilterUnavailable)?;
+                self.original_ramp = None;
             }
         }
         Ok(())
+    }
+
+    fn recover(&mut self) -> AppResult<()> {
+        let Some(state) = recovery::load().map_err(AppError::DisplayFilterUnavailable)? else {
+            return Ok(());
+        };
+        let (device_name, ramp) = match state {
+            DisplayFilterRecovery::Gamma { device_name, ramp } => (device_name, ramp),
+            other => {
+                return Err(AppError::DisplayFilterUnavailable(format!(
+                    "el respaldo pendiente pertenece a {}",
+                    other.backend_name()
+                )));
+            }
+        };
+        let target_index = self
+            .targets
+            .iter()
+            .position(|target| {
+                let end = target
+                    .device_name
+                    .iter()
+                    .position(|value| *value == 0)
+                    .unwrap_or(target.device_name.len());
+                String::from_utf16_lossy(&target.device_name[..end]) == device_name
+            })
+            .ok_or_else(|| {
+                AppError::DisplayFilterUnavailable(format!(
+                    "la pantalla gamma guardada ya no está disponible: {device_name}"
+                ))
+            })?;
+        let ramp: [u16; 768] = ramp.try_into().map_err(|_| {
+            AppError::DisplayFilterUnavailable("la rampa gamma guardada es inválida".to_string())
+        })?;
+        self.original_ramp = Some((target_index, ramp));
+        self.restore()
     }
 
     fn is_available(&self) -> bool {

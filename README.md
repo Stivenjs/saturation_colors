@@ -14,6 +14,7 @@ Descárgalo, ábrelo y listo. No necesitas instalar nada más.
 - Se queda en segundo plano y lo manejas desde el icono junto al reloj.
 - Atajos de teclado. ⚠️
 - Recuerda tu configuración.
+- Restaura los filtros de pantalla al volver a abrirse después de un cierre inesperado.
 - Puede iniciarse junto con Windows.
 
 ## Para desarrolladores

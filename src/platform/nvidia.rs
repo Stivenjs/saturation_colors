@@ -1,4 +1,7 @@
-use super::{DisplayFilter, DisplayTarget};
+use super::{
+    DisplayFilter, DisplayTarget,
+    recovery::{self, DisplayFilterRecovery, NvidiaDisplayRecovery},
+};
 use crate::{
     domain::ColorAdjustments,
     error::{AppError, AppResult},
@@ -134,7 +137,8 @@ impl DisplayFilter for NvidiaDisplayFilter {
             "NVIDIA: aplicando Digital Vibrance"
         );
         unsafe {
-            if self.original.is_empty() {
+            let needs_original = self.original.is_empty();
+            if needs_original {
                 for (index, &display) in self.displays.iter().enumerate() {
                     let mut info = NvDisplayDvcInfo {
                         version: std::mem::size_of::<NvDisplayDvcInfo>() as u32 | (1 << 16),
@@ -152,6 +156,27 @@ impl DisplayFilter for NvidiaDisplayFilter {
                 return Err(AppError::DisplayFilterUnavailable(
                     "NVAPI no expone Digital Vibrance en estas salidas".to_string(),
                 ));
+            }
+            if needs_original {
+                if recovery::load()
+                    .map_err(AppError::DisplayFilterUnavailable)?
+                    .is_some()
+                {
+                    return Err(AppError::DisplayFilterUnavailable(
+                        "hay una restauración de filtro anterior pendiente".to_string(),
+                    ));
+                }
+                recovery::save(&DisplayFilterRecovery::Nvidia {
+                    displays: self
+                        .original
+                        .iter()
+                        .map(|&(index, level, _)| NvidiaDisplayRecovery {
+                            index: index as usize,
+                            level,
+                        })
+                        .collect(),
+                })
+                .map_err(AppError::DisplayFilterUnavailable)?;
             }
             for &(index, _, max_level) in &self.original {
                 let level = (adjustments.saturation * max_level as f32).round() as i32;
@@ -174,6 +199,9 @@ impl DisplayFilter for NvidiaDisplayFilter {
     }
 
     fn restore(&mut self) -> AppResult<()> {
+        if self.original.is_empty() {
+            return Ok(());
+        }
         tracing::debug!(
             entries = self.original.len(),
             "NVIDIA: restaurando Digital Vibrance"
@@ -194,8 +222,51 @@ impl DisplayFilter for NvidiaDisplayFilter {
                 }
             }
         }
+        recovery::clear().map_err(AppError::DisplayFilterUnavailable)?;
         self.original.clear();
         Ok(())
+    }
+
+    fn recover(&mut self) -> AppResult<()> {
+        let Some(state) = recovery::load().map_err(AppError::DisplayFilterUnavailable)? else {
+            return Ok(());
+        };
+        let displays = match state {
+            DisplayFilterRecovery::Nvidia { displays } => displays,
+            other => {
+                return Err(AppError::DisplayFilterUnavailable(format!(
+                    "el respaldo pendiente pertenece a {}",
+                    other.backend_name()
+                )));
+            }
+        };
+        self.original = displays
+            .into_iter()
+            .map(|entry| {
+                let max_level = self
+                    .displays
+                    .get(entry.index)
+                    .map(|&display| {
+                        let mut info = NvDisplayDvcInfo {
+                            version: std::mem::size_of::<NvDisplayDvcInfo>() as u32 | (1 << 16),
+                            current_level: 0,
+                            min_level: 0,
+                            max_level: 0,
+                        };
+                        let result = unsafe { (self.get_info)(display, 0, &mut info) };
+                        (result == 0).then_some(info.max_level)
+                    })
+                    .flatten()
+                    .ok_or_else(|| {
+                        AppError::DisplayFilterUnavailable(format!(
+                            "la salida NVIDIA {} ya no está disponible",
+                            entry.index
+                        ))
+                    })?;
+                Ok((entry.index as i32, entry.level, max_level))
+            })
+            .collect::<AppResult<Vec<_>>>()?;
+        self.restore()
     }
 
     fn is_available(&self) -> bool {

@@ -1,4 +1,7 @@
-use super::{DisplayFilter, DisplayTarget};
+use super::{
+    DisplayFilter, DisplayTarget,
+    recovery::{self, AmdDisplayRecovery, DisplayFilterRecovery},
+};
 use crate::{
     domain::ColorAdjustments,
     error::{AppError, AppResult},
@@ -348,7 +351,8 @@ impl DisplayFilter for AmdDisplayFilter {
         let saturation = (adjustments.saturation * 100.0).round() as i32;
         tracing::debug!(saturation, target = ?self.selected_target, "AMD: aplicando saturación");
         unsafe {
-            if self.original.is_empty() {
+            let needs_original = self.original.is_empty();
+            if needs_original {
                 let Some(target_index) = self.selected_target else {
                     return Err(AppError::DisplayFilterUnavailable(
                         "no hay un monitor AMD seleccionado".to_string(),
@@ -380,6 +384,28 @@ impl DisplayFilter for AmdDisplayFilter {
                     "ADL no encontró pantallas AMD controlables".to_string(),
                 ));
             }
+            if needs_original {
+                if recovery::load()
+                    .map_err(AppError::DisplayFilterUnavailable)?
+                    .is_some()
+                {
+                    return Err(AppError::DisplayFilterUnavailable(
+                        "hay una restauración de filtro anterior pendiente".to_string(),
+                    ));
+                }
+                recovery::save(&DisplayFilterRecovery::Amd {
+                    displays: self
+                        .original
+                        .iter()
+                        .map(|&(adapter, display, saturation)| AmdDisplayRecovery {
+                            adapter,
+                            display,
+                            saturation,
+                        })
+                        .collect(),
+                })
+                .map_err(AppError::DisplayFilterUnavailable)?;
+            }
             for &(adapter, display, _) in &self.original {
                 if (self.color_set)(
                     adapter,
@@ -398,12 +424,14 @@ impl DisplayFilter for AmdDisplayFilter {
     }
 
     fn restore(&mut self) -> AppResult<()> {
+        if self.original.is_empty() {
+            return Ok(());
+        }
         tracing::debug!(
             entries = self.original.len(),
             "AMD: restaurando valores originales"
         );
         let mut failed = false;
-        let mut restored = Vec::with_capacity(self.original.len());
         unsafe {
             for &(adapter, display_index, value) in &self.original {
                 let status =
@@ -415,9 +443,7 @@ impl DisplayFilter for AmdDisplayFilter {
                     status,
                     "AMD: resultado de restauración"
                 );
-                if status == 0 {
-                    restored.push((adapter, display_index, value));
-                } else {
+                if status != 0 {
                     failed = true;
                     tracing::error!(
                         adapter,
@@ -429,13 +455,34 @@ impl DisplayFilter for AmdDisplayFilter {
                 }
             }
         }
-        self.original.retain(|entry| !restored.contains(entry));
         if failed {
             return Err(AppError::DisplayFilterUnavailable(
                 "ADL no pudo restaurar la saturación; se reintentará al cerrar".to_string(),
             ));
         }
+        recovery::clear().map_err(AppError::DisplayFilterUnavailable)?;
+        self.original.clear();
         Ok(())
+    }
+
+    fn recover(&mut self) -> AppResult<()> {
+        let Some(state) = recovery::load().map_err(AppError::DisplayFilterUnavailable)? else {
+            return Ok(());
+        };
+        let displays = match state {
+            DisplayFilterRecovery::Amd { displays } => displays,
+            other => {
+                return Err(AppError::DisplayFilterUnavailable(format!(
+                    "el respaldo pendiente pertenece a {}",
+                    other.backend_name()
+                )));
+            }
+        };
+        self.original = displays
+            .into_iter()
+            .map(|entry| (entry.adapter, entry.display, entry.saturation))
+            .collect();
+        self.restore()
     }
 
     fn is_available(&self) -> bool {

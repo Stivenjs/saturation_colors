@@ -11,10 +11,12 @@ mod amd;
 mod gamma;
 #[cfg(windows)]
 mod nvidia;
+mod recovery;
 
 pub trait DisplayFilter {
     fn apply(&mut self, adjustments: ColorAdjustments) -> AppResult<()>;
     fn restore(&mut self) -> AppResult<()>;
+    fn recover(&mut self) -> AppResult<()>;
     fn is_available(&self) -> bool;
     fn backend_name(&self) -> &str;
     fn targets(&self) -> Vec<DisplayTarget>;
@@ -59,6 +61,26 @@ pub struct DisplayTarget {
 pub fn create_display_filter() -> Box<dyn DisplayFilter> {
     #[cfg(windows)]
     {
+        if let Ok(Some(recovery)) = recovery::load() {
+            match recovery {
+                recovery::DisplayFilterRecovery::Nvidia { .. } => {
+                    if let Some(filter) = nvidia::NvidiaDisplayFilter::load() {
+                        tracing::info!("recuperando un filtro global NVIDIA anterior");
+                        return Box::new(filter);
+                    }
+                }
+                recovery::DisplayFilterRecovery::Amd { .. } => {
+                    if let Some(filter) = amd::AmdDisplayFilter::load() {
+                        tracing::info!("recuperando un filtro global AMD anterior");
+                        return Box::new(filter);
+                    }
+                }
+                recovery::DisplayFilterRecovery::Gamma { .. } => {
+                    tracing::info!("recuperando un filtro gamma anterior");
+                    return Box::new(gamma::GammaDisplayFilter::new());
+                }
+            }
+        }
         tracing::info!("iniciando detección de backends de color");
         if let Some(filter) = nvidia::NvidiaDisplayFilter::load() {
             tracing::info!(
@@ -102,6 +124,10 @@ impl DisplayFilter for UnsupportedDisplayFilter {
     }
 
     fn restore(&mut self) -> AppResult<()> {
+        Ok(())
+    }
+
+    fn recover(&mut self) -> AppResult<()> {
         Ok(())
     }
 

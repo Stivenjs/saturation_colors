@@ -41,15 +41,23 @@ impl ColorApp {
             tracing::warn!(%error, "no se pudo registrar el atajo global");
         }
         let adjustments = load_adjustments();
+        let mut display_filter = create_display_filter();
+        let status = match display_filter.recover() {
+            Ok(()) => "Abre una imagen para comenzar".to_string(),
+            Err(error) => {
+                tracing::error!(%error, "no se pudo recuperar el filtro global anterior");
+                format!("No se pudo restaurar el filtro global anterior: {error}")
+            }
+        };
         Self {
             source: None,
             preview: None,
             source_texture: None,
             preview_texture: None,
             adjustments,
-            display_filter: create_display_filter(),
+            display_filter,
             display_filter_enabled: false,
-            status: "Abre una imagen para comenzar".to_string(),
+            status,
             show_original: false,
             preview_worker: PreviewWorker::new(),
             generation: 0,
